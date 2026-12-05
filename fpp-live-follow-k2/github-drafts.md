@@ -2,25 +2,7 @@
 
 ---
 
-## A. Comment on issue #3 (Support native servo capes / co-pwm)
-
-Update: the `co-pwm` approach from this issue is now running and tracking on FPP `10.x-master-3378-g4ec27d33a` with the K2-Pi-Servo cape, on top of fpp-live-follow `8679709`.
-
-What the working patch does in `daemon.py`:
-
-- `_find_pca9685_output()` checks `GET /api/channel/output/co-pwm` first and falls back to `co-other`, so existing PWM-tab setups keep working.
-- For `co-pwm` PCA9685 outputs it builds the port list from `outputs` and uses each port's own `startChannel + 1` as the overlay channel (`co-pwm` is 0-based, `PUT /api/overlays/range` is 1-based).
-- Center is `center` if present, otherwise `int((min + max) / 2)`, matching `PCA9685Output::loadPortConfig`.
-- 0–180° covers the port's calibrated min..max (0 → min, 90 → center, 180 → max). fppd applies `reverse` itself.
-- `_set_fpp_pca9685_output()` and `_ensure_fpp_pca9685_enabled()` use whichever file the PCA9685 output was found in, so they no longer touch `co-other`.
-
-In `content.php`, the Pan/Tilt dropdowns read the same output (`outputs` or `ports`). On the cape they now list `Port 1 — DmxSkull - Pan`, `Port 2 — DmxSkull - Tilt` and so on, and the startup log shows `Loaded 16 PCA9685 ports from co-pwm.` instead of `No PCA9685 port configs found; using mock backend.`
-
-Still happy to open a PR with this.
-
----
-
-## B. New issue
+## New issue
 
 **Title:** Tracking drives the head to its limits when the camera isn't on the head; add camera-mount mode and optional torso servo
 
@@ -31,7 +13,7 @@ Still happy to open a PR with this.
 ### Environment
 
 - Raspberry Pi 4, FPP `10.x-master-3378-g4ec27d33a`, K2-Pi-Servo cape
-- fpp-live-follow `8679709` (core library `b6f63a07`)
+- fpp-live-follow `486706b` (core library `bcf0bbba`)
 - EMEET SmartCam C960 mounted on the animatronic's chest (it turns with the torso, not the head)
 - Head pan/tilt servos plus a separate torso rotation servo
 
@@ -53,16 +35,10 @@ A `camera_mount` setting (`head` = current behavior, the default; `body` = camer
 
 For a head-mounted camera with a torso servo, the torso simply follows a share (`torso_follow`) of the head's pan offset.
 
-UI: a Camera Mount select, Head Aim pan/tilt inputs, a Torso column in the servo table, and a Torso Channel select with a None option.
+UI: a Camera Mount select, a Return Speed input, Head Aim pan/tilt inputs, a Torso column in the servo table, and a Torso Channel select with a None option.
 
-### Separate small UI bug: values unreadable on FPP 10
+### Also: glide back to center when the person leaves
 
-FPP 10's bootstrap sets `input[type='number'] { color: var(--bs-body-color) }`. Its specificity (0,1,1) beats `.af-input` (0,1,0), so every number box on the plugin page shows near-black text on the `#0f3460` background. Fix:
-
-```css
-.af-card input.af-input { color:#e0e0e0 !important; -webkit-text-fill-color:#e0e0e0; }
-```
-
-(Don't override the select background as well: that hides FPP's dropdown arrow.)
+Today the overlays are deleted as soon as the subject is lost, so a servo whose Zero Behavior is "Center" snaps home at full speed. With a `return_speed` setting (°/s, default 20), after `follow_release_timeout` the head and torso glide to center at that rate and the overlays are released only once they arrive. Stop Tracking glides the same way unless a sequence is playing. `/api/status` reports `gliding_home`.
 
 Happy to open a PR with all of this.

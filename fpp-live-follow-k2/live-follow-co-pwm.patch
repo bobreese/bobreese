@@ -1,189 +1,141 @@
 diff --git a/content.php b/content.php
-index 8430599..e6d366a 100644
+index a6f61db..9918953 100644
 --- a/content.php
 +++ b/content.php
-@@ -12,19 +12,24 @@ $cam_running  = $status['cam_running']  ?? true;   // default true; false = came
- $trigger_mode = $cfg['trigger_mode']    ?? 'always_on';
- $hw_type      = $cfg['hardware_type']   ?? 'mock';
- 
--// Build servo channel list from FPP's co-other config (same source as servo
--// calibrator) via the API — co-other.json's on-disk format isn't a stable
--// contract across FPP releases, the API is.
-+// Build servo channel list from FPP's PCA9685 config via the API (the on-disk
-+// JSON format isn't a stable contract across FPP releases, the API is).
-+// FPP 10 cape outputs (e.g. K2-Pi-Servo) live in co-pwm under "outputs";
-+// older standalone PCA9685 configs live in co-other under "ports".
-+// Uses the first PCA9685 found, the same one daemon.py drives.
- $servo_ports = [];   // [['value'=>port_idx, 'label'=>'Port 0 — Pan', 'out'=>out_idx], ...]
- $co_other_ctx = stream_context_create(['http' => ['timeout' => 3]]);
--$co = @json_decode(@file_get_contents('http://localhost/api/channel/output/co-other', false, $co_other_ctx), true) ?? [];
--foreach ($co['channelOutputs'] ?? [] as $out_idx => $out) {
--    if (empty($out['ports'])) continue;
--    $prefix = count($co['channelOutputs']) > 1 ? "Out$out_idx · " : '';
--    foreach ($out['ports'] as $port_idx => $port) {
--        $desc  = trim($port['description'] ?? '');
--        $label = $prefix . "Port $port_idx" . ($desc !== '' ? " — $desc" : '');
--        $servo_ports[] = ['value' => $port_idx, 'label' => $label, 'out' => $out_idx];
-+foreach (['co-pwm', 'co-other'] as $co_file) {
-+    $co = @json_decode(@file_get_contents('http://localhost/api/channel/output/' . $co_file, false, $co_other_ctx), true) ?? [];
-+    foreach ($co['channelOutputs'] ?? [] as $out_idx => $out) {
-+        if (($out['type'] ?? '') !== 'PCA9685') continue;
-+        $ports = $out['outputs'] ?? $out['ports'] ?? [];
-+        foreach ($ports as $port_idx => $port) {
-+            $desc  = trim($port['description'] ?? '');
-+            $label = "Port $port_idx" . ($desc !== '' ? " — $desc" : '');
-+            $servo_ports[] = ['value' => $port_idx, 'label' => $label, 'out' => $out_idx];
-+        }
-+        break 2;
-     }
- }
- ?>
-@@ -47,6 +52,10 @@ foreach ($co['channelOutputs'] ?? [] as $out_idx => $out) {
- .badge-seq    { background:#f8961e; color:#000; }
- .af-select    { background:#0f3460; color:#e0e0e0; border:1px solid #4cc9f0; border-radius:4px; padding:5px 10px; font-size:13px; }
- .af-input     { background:#0f3460; color:#e0e0e0; border:1px solid #555; border-radius:4px; padding:5px 8px; width:70px; font-size:13px; }
-+/* FPP 10's theme styles inputs with higher specificity; keep the values readable */
-+.af-card input.af-input {
-+  color:#e0e0e0 !important; -webkit-text-fill-color:#e0e0e0;
-+}
- .af-stream    { border:2px solid #0f3460; border-radius:6px; max-width:100%; }
- #status-msg   { color:#06d6a0; font-size:12px; margin-top:6px; min-height:18px; }
- </style>
-@@ -216,11 +225,37 @@ foreach ($co['channelOutputs'] ?? [] as $out_idx => $out) {
-       <?php endforeach; ?>
-     </select>
-   </div>
-+  <div class="af-row">
-+    <span class="af-label">Camera Mount</span>
-+    <select class="af-select" id="cfg-camera_mount">
-+      <?php
-+      $mounts = [
-+        'head' => 'On the head — turns with pan/tilt',
-+        'body' => 'On the body / fixed — does not move with the head',
-+      ];
-+      $cur_mount = $cfg['camera_mount'] ?? 'head';
-+      foreach ($mounts as $val => $label):
-+      ?>
-+        <option value="<?= $val ?>" <?= $cur_mount === $val ? 'selected' : '' ?>><?= htmlspecialchars($label) ?></option>
-+      <?php endforeach; ?>
-+    </select>
-+  </div>
-+  <div class="af-row" style="margin-bottom:12px;">
-+    <span class="af-label">Head Aim (°)</span>
-+    <span style="color:#888; font-size:12px;">Pan</span>
-+    <input class="af-input" id="cfg-head_aim_pan" type="number" step="1" min="0" max="90" style="width:70px"
-+           value="<?= htmlspecialchars((string)($cfg['head_aim_pan'] ?? 40)) ?>">
-+    <span style="color:#888; font-size:12px;">Tilt</span>
-+    <input class="af-input" id="cfg-head_aim_tilt" type="number" step="1" min="0" max="90" style="width:70px"
-+           value="<?= htmlspecialchars((string)($cfg['head_aim_tilt'] ?? 25)) ?>">
-+    <span style="color:#888; font-size:11px;">Body mount only: head turn when the person is at the frame edge</span>
-+  </div>
-   <table style="border-collapse:collapse; font-size:13px; color:#e0e0e0;">
-     <tr style="color:#888; font-size:11px;">
-       <td style="padding:4px 12px 4px 0;"></td>
-       <td style="padding:4px 12px;">Pan</td>
-       <td style="padding:4px 12px;">Tilt</td>
-+      <td style="padding:4px 12px;">Torso</td>
-     </tr>
-     <?php
-     $servo_fields = [
-@@ -233,7 +268,7 @@ foreach ($co['channelOutputs'] ?? [] as $out_idx => $out) {
-     ?>
-     <tr>
-       <td style="color:#888; padding:4px 12px 4px 0;"><?= $label ?></td>
--      <?php foreach (['pan', 'tilt'] as $s): ?>
-+      <?php foreach (['pan', 'tilt', 'torso'] as $s): ?>
-       <td style="padding:4px 12px;">
-         <input class="af-input" id="cfg-<?= sprintf($key_pat, $s) ?>"
-                type="<?= $type ?>" step="<?= $step ?>"
-@@ -244,7 +279,7 @@ foreach ($co['channelOutputs'] ?? [] as $out_idx => $out) {
+@@ -234,6 +234,34 @@ $hide = fn(bool $hidden) => $hidden ? ' d-none' : '';
+         </select>
+       </div>
+     </div>
++    <div class="row g-2 align-items-center mb-2">
++      <label class="col-md-3 col-form-label" for="cfg-camera_mount">Camera Mount</label>
++      <div class="col-md-9">
++        <select class="form-select" id="cfg-camera_mount" aria-describedby="help-camera-mount">
++          <?php
++          $cur_mount = $cfg['camera_mount'] ?? 'head';
++          foreach (['head' => 'Head — camera turns with the head', 'body' => 'Body — camera on the torso or fixed'] as $val => $label):
++          ?>
++            <option value="<?= $val ?>" <?= $cur_mount === $val ? 'selected' : '' ?>><?= htmlspecialchars($label) ?></option>
++          <?php endforeach; ?>
++        </select>
++        <div id="help-camera-mount" class="form-text">Body: the torso turns to center the person; the head aims at them from where they are in the frame.</div>
++      </div>
++    </div>
++    <div class="row g-2 align-items-center mb-3">
++      <label class="col-md-3 col-form-label" for="cfg-head_aim_pan">Head Aim (°)</label>
++      <div class="col-6 col-md-3">
++        <input class="form-control" id="cfg-head_aim_pan" type="number" step="1" aria-label="Head aim pan"
++               value="<?= htmlspecialchars((string)($cfg['head_aim_pan'] ?? 40)) ?>">
++        <div class="form-text">Pan, at frame edge</div>
++      </div>
++      <div class="col-6 col-md-3">
++        <input class="form-control" id="cfg-head_aim_tilt" type="number" step="1" aria-label="Head aim tilt"
++               value="<?= htmlspecialchars((string)($cfg['head_aim_tilt'] ?? 25)) ?>">
++        <div class="form-text">Tilt, at frame edge</div>
++      </div>
++      <div class="col-md-3 form-text mt-0">Body mount only</div>
++    </div>
+     <div class="table-responsive">
+       <table class="table table-sm align-middle mb-2">
+         <thead>
+@@ -241,6 +269,7 @@ $hide = fn(bool $hidden) => $hidden ? ' d-none' : '';
+             <th scope="col"></th>
+             <th scope="col">Pan</th>
+             <th scope="col">Tilt</th>
++            <th scope="col">Torso</th>
+           </tr>
+         </thead>
+         <tbody>
+@@ -255,7 +284,7 @@ $hide = fn(bool $hidden) => $hidden ? ' d-none' : '';
+         ?>
+         <tr>
+           <th scope="row" class="fw-normal text-body-secondary"><?= $label ?></th>
+-          <?php foreach (['pan', 'tilt'] as $s): ?>
++          <?php foreach (['pan', 'tilt', 'torso'] as $s): ?>
+           <td>
+             <input class="form-control form-control-sm" id="cfg-<?= sprintf($key_pat, $s) ?>"
+                    type="<?= $type ?>" step="<?= $step ?>" aria-label="<?= ucfirst($s) . ' ' . $label ?>"
+@@ -266,7 +295,7 @@ $hide = fn(bool $hidden) => $hidden ? ' d-none' : '';
+         <?php endforeach; ?>
+         <tr>
+           <th scope="row" class="fw-normal text-body-secondary">Invert Direction</th>
+-          <?php foreach (['pan', 'tilt'] as $s): ?>
++          <?php foreach (['pan', 'tilt', 'torso'] as $s): ?>
+           <td>
+             <div class="form-check form-switch m-0">
+               <input class="form-check-input" type="checkbox" role="switch" id="cfg-servo_<?= $s ?>_invert"
+@@ -278,7 +307,7 @@ $hide = fn(bool $hidden) => $hidden ? ' d-none' : '';
+         </tr>
+         <tr>
+           <th scope="row" class="fw-normal text-body-secondary">Face Smoothing</th>
+-          <td colspan="2">
++          <td colspan="3">
+             <input class="form-control form-control-sm" id="cfg-face_smoothing" type="number" step="0.05" min="0.05" max="1"
+                    aria-describedby="help-smoothing"
+                    value="<?= htmlspecialchars((string)($cfg['face_smoothing'] ?? 0.25)) ?>">
+@@ -287,11 +316,20 @@ $hide = fn(bool $hidden) => $hidden ? ' d-none' : '';
+         </tr>
+         <tr>
+           <th scope="row" class="fw-normal text-body-secondary">Deadzone (px)</th>
+-          <td colspan="2">
++          <td colspan="3">
+             <input class="form-control form-control-sm" id="cfg-deadzone_px" type="number"
+                    value="<?= htmlspecialchars((string)($cfg['deadzone_px'] ?? 25)) ?>">
+           </td>
+         </tr>
++        <tr>
++          <th scope="row" class="fw-normal text-body-secondary">Return Speed (°/sec)</th>
++          <td colspan="3">
++            <input class="form-control form-control-sm" id="cfg-return_speed" type="number" step="1" min="1"
++                   aria-describedby="help-return"
++                   value="<?= htmlspecialchars((string)($cfg['return_speed'] ?? 20)) ?>">
++            <div id="help-return" class="form-text">How fast the head and torso glide back to center after the person leaves</div>
++          </td>
++        </tr>
+         </tbody>
+       </table>
+     </div>
+@@ -370,6 +408,33 @@ $hide = fn(bool $hidden) => $hidden ? ' d-none' : '';
+       </div>
+     </div>
      <?php endforeach; ?>
-     <tr>
-       <td style="color:#888; padding:4px 12px 4px 0;">Invert Direction</td>
--      <?php foreach (['pan', 'tilt'] as $s): ?>
-+      <?php foreach (['pan', 'tilt', 'torso'] as $s): ?>
-       <td style="padding:4px 12px;">
-         <input type="checkbox" id="cfg-servo_<?= $s ?>_invert"
-                <?= !empty($cfg["servo_{$s}_invert"]) ? 'checked' : '' ?>
-@@ -254,7 +289,7 @@ foreach ($co['channelOutputs'] ?? [] as $out_idx => $out) {
-     </tr>
-     <tr>
-       <td style="color:#888; padding:4px 12px 4px 0;">Face Smoothing</td>
--      <td colspan="2" style="padding:4px 12px;">
-+      <td colspan="3" style="padding:4px 12px;">
-         <input class="af-input" id="cfg-face_smoothing" type="number" step="0.05" min="0.05" max="1"
-                value="<?= $cfg['face_smoothing'] ?? 0.25 ?>">
-         <span style="color:#888; font-size:11px; margin-left:8px;">0.05 = smoothest, 1.0 = raw</span>
-@@ -262,11 +297,19 @@ foreach ($co['channelOutputs'] ?? [] as $out_idx => $out) {
-     </tr>
-     <tr>
-       <td style="color:#888; padding:4px 12px 4px 0;">Deadzone (px)</td>
--      <td colspan="2" style="padding:4px 12px;">
-+      <td colspan="3" style="padding:4px 12px;">
-         <input class="af-input" id="cfg-deadzone_px" type="number"
-                value="<?= $cfg['deadzone_px'] ?? 25 ?>">
-       </td>
-     </tr>
-+    <tr>
-+      <td style="color:#888; padding:4px 12px 4px 0;">Return Speed (°/sec)</td>
-+      <td colspan="3" style="padding:4px 12px;">
-+        <input class="af-input" id="cfg-return_speed" type="number" step="1" min="1"
-+               value="<?= htmlspecialchars((string)($cfg['return_speed'] ?? 20)) ?>">
-+        <span style="color:#888; font-size:11px; margin-left:8px;">Glide back to center after the person leaves (lower = slower)</span>
-+      </td>
-+    </tr>
-   </table>
-   <div style="margin-top:12px;">
-     <button class="af-btn btn-save" onclick="saveConfig()">Save &amp; Apply</button>
-@@ -329,7 +372,7 @@ foreach ($co['channelOutputs'] ?? [] as $out_idx => $out) {
-     </select>
-     <?php else: ?>
-     <input class="af-input" id="cfg-channel_pan" type="number" value="<?= (int)($cfg['channel_pan'] ?? 0) ?>">
--    <span style="color:#888; font-size:11px; margin-left:8px;">No servo outputs in co-other.json</span>
-+    <span style="color:#888; font-size:11px; margin-left:8px;">No PCA9685 servo outputs found in FPP Channel Outputs</span>
-     <?php endif; ?>
++    <?php $cur_torso = (int)($cfg['channel_torso'] ?? -1); ?>
++    <div class="row g-2 align-items-center mb-2">
++      <label class="col-md-3 col-form-label" for="cfg-channel_torso">Torso Channel</label>
++      <div class="col-md-9">
++        <?php if ($servo_ports): ?>
++        <select class="form-select" id="cfg-channel_torso" onchange="onChannelChange('torso', this)">
++          <option value="-1" <?= $cur_torso < 0 ? 'selected' : '' ?>>None — no torso servo</option>
++          <?php foreach ($servo_ports as $p):
++            $sel    = ($cur_torso === (int)$p['value']) ? 'selected' : '';
++            $native = $p['native'] ? ' data-native="' . htmlspecialchars(json_encode($p['native'])) . '"' : '';
++          ?>
++            <option value="<?= (int)$p['value'] ?>" <?= $sel ?><?= $native ?>><?= htmlspecialchars($p['label']) ?></option>
++          <?php endforeach; ?>
++        </select>
++        <?php else: ?>
++        <input class="form-control" id="cfg-channel_torso" type="number" value="<?= $cur_torso ?>">
++        <?php endif; ?>
++      </div>
++    </div>
++    <div class="row g-2 align-items-center mb-2">
++      <label class="col-md-3 col-form-label" for="cfg-torso_follow">Torso Follow</label>
++      <div class="col-6 col-md-3">
++        <input class="form-control" id="cfg-torso_follow" type="number" step="0.05" min="0" max="1"
++               value="<?= htmlspecialchars((string)($cfg['torso_follow'] ?? 0.5)) ?>">
++      </div>
++      <div class="col-md-6 form-text mt-0">Head mount only: share of the head's pan the torso follows (0–1)</div>
++    </div>
+     <button type="button" class="btn btn-primary mt-2" onclick="saveConfig()">Save &amp; Apply</button>
    </div>
-   <div class="af-row">
-@@ -346,6 +389,31 @@ foreach ($co['channelOutputs'] ?? [] as $out_idx => $out) {
-     <input class="af-input" id="cfg-channel_tilt" type="number" value="<?= (int)($cfg['channel_tilt'] ?? 1) ?>">
-     <?php endif; ?>
-   </div>
-+  <div class="af-row">
-+    <span class="af-label">Torso Channel</span>
-+    <?php $torso_ch = (int)($cfg['channel_torso'] ?? -1); ?>
-+    <?php if ($servo_ports): ?>
-+    <select class="af-select" id="cfg-channel_torso">
-+      <option value="-1" <?= $torso_ch < 0 ? 'selected' : '' ?>>None</option>
-+      <?php foreach ($servo_ports as $p):
-+        $sel = ($torso_ch === (int)$p['value']) ? 'selected' : '';
-+      ?>
-+        <option value="<?= (int)$p['value'] ?>" <?= $sel ?>><?= htmlspecialchars($p['label']) ?></option>
-+      <?php endforeach; ?>
-+    </select>
-+    <?php else: ?>
-+    <input class="af-input" id="cfg-channel_torso" type="number" value="<?= $torso_ch ?>">
-+    <span style="color:#888; font-size:11px; margin-left:8px;">-1 = none</span>
-+    <?php endif; ?>
-+  </div>
-+  <div class="af-row">
-+    <span class="af-label">Torso Follow</span>
-+    <input class="af-input" id="cfg-torso_follow" type="number" step="0.05" min="0" max="1" style="width:80px"
-+           value="<?= htmlspecialchars((string)($cfg['torso_follow'] ?? 0.5)) ?>">
-+    <span style="color:#888; font-size:11px; margin-left:8px;">
-+      Share of the head's turn the torso copies (0 = still, 0.5 = half, 1 = all)
-+    </span>
-+  </div>
-   <div style="margin-top:8px;">
-     <button class="af-btn btn-save" onclick="saveConfig()">Save &amp; Apply</button>
-   </div>
-@@ -380,11 +448,13 @@ function saveConfig() {
+ </div>
+@@ -429,11 +494,12 @@ function saveConfig() {
    const fields = [
      'trigger_mode','motion_sensor_pin','motion_timeout_sec','follow_release_timeout',
      'hardware_type','pca9685_address','pca9685_i2c_bus','pca9685_frequency',
 -    'channel_pan','channel_tilt',
+-    'tracking_mode',
 +    'channel_pan','channel_tilt','channel_torso','torso_follow',
-+    'camera_mount','head_aim_pan','head_aim_tilt',
-     'tracking_mode',
++    'tracking_mode','camera_mount','head_aim_pan','head_aim_tilt',
      'servo_pan_min','servo_pan_max','servo_pan_center','servo_pan_speed','servo_pan_invert',
      'servo_tilt_min','servo_tilt_max','servo_tilt_center','servo_tilt_speed','servo_tilt_invert',
 -    'face_smoothing','deadzone_px',
@@ -193,7 +145,7 @@ index 8430599..e6d366a 100644
    const payload = {};
    fields.forEach(f => {
 diff --git a/daemon.py b/daemon.py
-index 468ba50..97c4d90 100644
+index a0d6d86..684ac51 100644
 --- a/daemon.py
 +++ b/daemon.py
 @@ -50,7 +50,7 @@ from flask import Flask, Response, jsonify, request
@@ -205,7 +157,7 @@ index 468ba50..97c4d90 100644
  
  # ── Logging ───────────────────────────────────────────────────────────────────
  # Mirror stdout/stderr into FPP's log directory so this always-on service's
-@@ -130,6 +130,32 @@ DEFAULTS = {
+@@ -133,6 +133,32 @@ DEFAULTS = {
      'deadzone_px':            25,
      'tracking_mode':          'face',   # face | body | face_or_body
      'follow_release_timeout': 1.5,
@@ -237,169 +189,8 @@ index 468ba50..97c4d90 100644
 +    'return_speed':           20,
  }
  
- def _load_cfg() -> dict:
-@@ -170,29 +196,77 @@ def _save_cfg(cfg: dict):
-     CFG_PATH.write_text(json.dumps(cfg, indent=2))
- 
- _CO_OTHER_API = 'http://localhost/api/channel/output/co-other'
-+# FPP 10 keeps cape-based PCA9685 outputs (e.g. K2-Pi-Servo) in co-pwm, with
-+# an "outputs" list where every port carries its own 0-based startChannel.
-+_CO_PWM_API   = 'http://localhost/api/channel/output/co-pwm'
-+_CO_APIS      = (_CO_PWM_API, _CO_OTHER_API)
- 
- 
--def _fetch_co_other_cfg() -> dict:
--    """Read the co-other channel-output config through FPP's API rather than
--    parsing co-other.json directly — the file's format isn't a stable contract
--    across FPP releases, the API is."""
--    with urllib.request.urlopen(_CO_OTHER_API, timeout=3) as resp:
-+def _fetch_co_cfg(api: str) -> dict:
-+    """Read a channel-output config through FPP's API rather than parsing the
-+    JSON files directly — the files' format isn't a stable contract across FPP
-+    releases, the API is."""
-+    with urllib.request.urlopen(api, timeout=3) as resp:
-         return json.loads(resp.read())
- 
- 
-+def _fetch_co_other_cfg() -> dict:
-+    return _fetch_co_cfg(_CO_OTHER_API)
-+
-+
-+def _find_pca9685_output():
-+    """Return (api, cfg, output) for the first PCA9685 output, checking co-pwm
-+    (FPP 10 cape outputs) before co-other (older standalone PCA9685 config)."""
-+    for api in _CO_APIS:
-+        try:
-+            cfg = _fetch_co_cfg(api)
-+        except Exception:
-+            continue
-+        if not isinstance(cfg, dict):
-+            continue
-+        for out in cfg.get('channelOutputs', []):
-+            if out.get('type') == 'PCA9685':
-+                return api, cfg, out
-+    return None, None, None
-+
-+
- # ── FPP overlay servo backend ─────────────────────────────────────────────────
- 
- def _read_pca9685_port_configs() -> list:
--    """Turn the co-other config into a per-port config list for FppOverlayServoBackend."""
-+    """Turn FPP's PCA9685 config into a per-port config list for FppOverlayServoBackend."""
-     try:
--        cfg = _fetch_co_other_cfg()
--        for out in cfg.get('channelOutputs', []):
--            if out.get('type') != 'PCA9685':
--                continue
-+        api, _cfg, out = _find_pca9685_output()
-+        if out is None:
-+            print('[LiveFollow] No PCA9685 output found in co-pwm or co-other.')
-+            return []
-+        result = []
-+        if 'outputs' in out:
-+            # co-pwm format (FPP 10, cape subType such as K2-Pi-Servo).
-+            # Mirrors PCA9685Output::loadPortConfig: per-port startChannel is a
-+            # 0-based buffer index; center defaults to (min+max)/2.
-+            sc = int(out.get('startChannel', 0))
-+            for p in out.get('outputs', []):
-+                is_16bit = bool(int(p.get('is16bit', 1)))
-+                start0   = int(p['startChannel']) if 'startChannel' in p else sc
-+                mn, mx   = float(p.get('min', 1000)), float(p.get('max', 2000))
-+                center   = float(p['center']) if 'center' in p else float(int((mn + mx) / 2))
-+                result.append({
-+                    'fpp_start_channel': start0 + 1,   # overlay API is 1-based
-+                    'is_16bit':   is_16bit,
-+                    'min_us':     mn,
-+                    'center_us':  center,
-+                    'max_us':     mx,
-+                    'reverse':    bool(int(p.get('reverse', 0))),
-+                    # 0..180 deg spans FPP's calibrated min..max for this port
-+                    'calibrated': True,
-+                    'description': p.get('description', ''),
-+                })
-+                if 'startChannel' not in p:
-+                    sc += 2 if is_16bit else 1
-+        else:
-+            # Legacy co-other format (standalone PCA9685 with deviceID/ports).
-             sc    = out.get('startChannel', 1)
--            ports = out.get('ports', [])
--            result = []
--            for p in ports:
-+            for p in out.get('ports', []):
-                 dt       = p.get('dataType', 0)
-                 is_16bit = dt in (2, 3, 5)
-                 result.append({
-@@ -203,7 +277,8 @@ def _read_pca9685_port_configs() -> list:
-                     'max_us':     float(p.get('max',    2000)),
-                 })
-                 sc += 2 if is_16bit else 1
--            return result
-+        print(f'[LiveFollow] Loaded {len(result)} PCA9685 ports from {api.rsplit("/", 1)[-1]}.')
-+        return result
-     except Exception as exc:
-         print(f'[LiveFollow] Could not read PCA9685 port configs: {exc}')
-     return []
-@@ -252,6 +327,22 @@ class FppOverlayServoBackend(ServoBackend):
-     # ── Angle → FPP scaled value ──────────────────────────────────────────────
- 
-     def _angle_to_fpp_val(self, angle: float, port: dict) -> int:
-+        if port.get('calibrated'):
-+            # 0 deg → port min, 90 → center, 180 → max, using FPP's own
-+            # servo calibration from Channel Outputs.  FPP applies 'reverse'
-+            # itself, so no inversion here.
-+            a = max(0.0, min(180.0, float(angle)))
-+            if port['is_16bit']:
-+                if a <= 90.0:
-+                    val = 1 + round(a / 90.0 * 32766)
-+                else:
-+                    val = 32768 + round((a - 90.0) / 90.0 * 32767)
-+                return max(1, min(65535, val))
-+            if a <= 90.0:
-+                val = 1 + round(a / 90.0 * 126)
-+            else:
-+                val = 128 + round((a - 90.0) / 90.0 * 127)
-+            return max(1, min(255, val))
-         pulse_us  = 1000.0 + (float(angle) / 180.0) * 1000.0
-         min_us    = port['min_us']
-         center_us = port['center_us']
-@@ -318,16 +409,14 @@ def _set_fpp_pca9685_output(enabled: bool):
-     In fpp_overlay mode fppd's PCA9685 output must remain enabled.
-     """
-     try:
--        cfg = _fetch_co_other_cfg()
--        changed = False
-+        api, cfg, _out = _find_pca9685_output()
-+        if cfg is None:
-+            return
-         for out in cfg.get('channelOutputs', []):
-             if out.get('type') == 'PCA9685':
-                 out['enabled'] = 1 if enabled else 0
--                changed = True
--        if not changed:
--            return
-         data = json.dumps(cfg).encode()
--        req  = urllib.request.Request(_CO_OTHER_API, data=data, method='POST',
-+        req  = urllib.request.Request(api, data=data, method='POST',
-                                       headers={'Content-Type': 'application/json'})
-         urllib.request.urlopen(req, timeout=3)
-         print(f'[LiveFollow] FPP PCA9685 output {"enabled" if enabled else "disabled"}.')
-@@ -352,20 +441,29 @@ def _ensure_fpp_pca9685_enabled():
-     except Exception:
-         pass
-     try:
--        cfg = _fetch_co_other_cfg()
--        for out in cfg.get('channelOutputs', []):
--            if out.get('type') == 'PCA9685' and not out.get('enabled', 1):
--                print('[LiveFollow] Re-enabling FPP PCA9685 output (was disabled).')
--                _set_fpp_pca9685_output(True)
--                return
-+        _api, _cfg, out = _find_pca9685_output()
-+        if out is not None and not out.get('enabled', 1):
-+            print('[LiveFollow] Re-enabling FPP PCA9685 output (was disabled).')
-+            _set_fpp_pca9685_output(True)
-     except Exception:
-         pass
- 
+ def _migrate_legacy_cfg():
+@@ -445,8 +471,19 @@ def _check_fpp_servo_outputs():
  
  # ── Tracking config builder ───────────────────────────────────────────────────
  
@@ -420,7 +211,7 @@ index 468ba50..97c4d90 100644
          'camera':  {'index': cfg['camera_index'],
                      'width': cfg['camera_width'],
                      'height': cfg['camera_height'], 'fps': 30},
-@@ -390,8 +488,76 @@ def _build_tracking_config(cfg: dict) -> dict:
+@@ -471,8 +508,76 @@ def _build_tracking_config(cfg: dict) -> dict:
              'deadzone_px':    cfg['deadzone_px'],
              'face_smoothing': cfg.get('face_smoothing', 0.25),
              'tracking_mode':  cfg.get('tracking_mode', 'face'),
@@ -497,7 +288,7 @@ index 468ba50..97c4d90 100644
  
  
  # ── Daemon state ──────────────────────────────────────────────────────────────
-@@ -434,6 +600,11 @@ class LiveFollowDaemon:
+@@ -515,6 +620,11 @@ class LiveFollowDaemon:
          self._start_components()
          self._start_camera_thread()
          self._apply_trigger_mode()
@@ -509,7 +300,7 @@ index 468ba50..97c4d90 100644
  
      # ── Component management ─────────────────────────────────────────────────
  
-@@ -465,7 +636,9 @@ class LiveFollowDaemon:
+@@ -546,7 +656,9 @@ class LiveFollowDaemon:
                                 width=cam_cfg['width'],
                                 height=cam_cfg['height'])
          self._tracker.start(cam_cfg['width'], cam_cfg['height'])
@@ -520,7 +311,7 @@ index 468ba50..97c4d90 100644
  
      def _stop_components(self):
          if self._tracker:
-@@ -555,10 +728,107 @@ class LiveFollowDaemon:
+@@ -636,10 +748,107 @@ class LiveFollowDaemon:
                  time.sleep(3)
          threading.Thread(target=_loop, daemon=True, name='fpp-status-poll').start()
  
@@ -628,7 +419,7 @@ index 468ba50..97c4d90 100644
          with self._lock:
              if not self._tracking:
                  self._mode.start()
-@@ -567,39 +837,42 @@ class LiveFollowDaemon:
+@@ -648,39 +857,42 @@ class LiveFollowDaemon:
          self._overlay_last_seen = 0.0
          print('[LiveFollow] Tracking started.')
  
@@ -692,7 +483,7 @@ index 468ba50..97c4d90 100644
  
      # ── Motion sensor ────────────────────────────────────────────────────────
  
-@@ -667,6 +940,13 @@ class LiveFollowDaemon:
+@@ -748,6 +960,13 @@ class LiveFollowDaemon:
              'follow_active':    self._follow_active,
              'pan':              self._servos.get_angle('pan')  if self._servos else 90,
              'tilt':             self._servos.get_angle('tilt') if self._servos else 90,
@@ -706,7 +497,7 @@ index 468ba50..97c4d90 100644
              'head_yaw':         float(r.head_yaw)   if r else 0.0,
              'head_pitch':       float(r.head_pitch) if r else 0.0,
              'cam_running':      self._cam_running,
-@@ -685,7 +965,7 @@ class LiveFollowDaemon:
+@@ -766,7 +985,7 @@ class LiveFollowDaemon:
  
      def reload_config(self):
          self.cfg = _load_cfg()
