@@ -153,7 +153,7 @@ index a6f61db..d7ebd13 100644
    const payload = {};
    fields.forEach(f => {
 diff --git a/daemon.py b/daemon.py
-index a0d6d86..253b3cf 100644
+index a0d6d86..cbf68ba 100644
 --- a/daemon.py
 +++ b/daemon.py
 @@ -24,6 +24,7 @@ Servo control strategy
@@ -441,7 +441,7 @@ index a0d6d86..253b3cf 100644
              result = self._tracker.process(frame)
              body_in_frame = self._is_body_in_frame(result)
              with self._lock:
-@@ -636,10 +843,107 @@ class LiveFollowDaemon:
+@@ -636,10 +843,112 @@ class LiveFollowDaemon:
                  time.sleep(3)
          threading.Thread(target=_loop, daemon=True, name='fpp-status-poll').start()
  
@@ -506,9 +506,14 @@ index a0d6d86..253b3cf 100644
 +        are and nothing jumps.  If a subject reappears mid-glide, tracking
 +        simply carries on from the current positions.
 +        """
-+        dt = 1.0 / 30
++        tick = 1.0 / 30
++        last = time.time()
 +        while True:
-+            time.sleep(dt)
++            time.sleep(tick)
++            now = time.time()
++            # Overlay writes make each pass take longer than the sleep, so step
++            # by the real elapsed time to keep the glide at return_speed.
++            dt, last = min(0.2, now - last), now
 +            try:
 +                servos, mode = self._servos, self._mode
 +                if servos is None:
@@ -549,7 +554,7 @@ index a0d6d86..253b3cf 100644
          with self._lock:
              if not self._tracking:
                  self._mode.start()
-@@ -648,39 +952,42 @@ class LiveFollowDaemon:
+@@ -648,39 +957,42 @@ class LiveFollowDaemon:
          self._overlay_last_seen = 0.0
          print('[LiveFollow] Tracking started.')
  
@@ -613,7 +618,7 @@ index a0d6d86..253b3cf 100644
  
      # ── Motion sensor ────────────────────────────────────────────────────────
  
-@@ -748,6 +1055,13 @@ class LiveFollowDaemon:
+@@ -748,6 +1060,13 @@ class LiveFollowDaemon:
              'follow_active':    self._follow_active,
              'pan':              self._servos.get_angle('pan')  if self._servos else 90,
              'tilt':             self._servos.get_angle('tilt') if self._servos else 90,
@@ -627,7 +632,7 @@ index a0d6d86..253b3cf 100644
              'head_yaw':         float(r.head_yaw)   if r else 0.0,
              'head_pitch':       float(r.head_pitch) if r else 0.0,
              'cam_running':      self._cam_running,
-@@ -766,7 +1080,7 @@ class LiveFollowDaemon:
+@@ -766,7 +1085,7 @@ class LiveFollowDaemon:
  
      def reload_config(self):
          self.cfg = _load_cfg()
