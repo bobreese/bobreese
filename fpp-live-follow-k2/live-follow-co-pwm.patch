@@ -1,8 +1,8 @@
 diff --git a/content.php b/content.php
-index a6f61db..9918953 100644
+index a6f61db..d7ebd13 100644
 --- a/content.php
 +++ b/content.php
-@@ -234,6 +234,34 @@ $hide = fn(bool $hidden) => $hidden ? ' d-none' : '';
+@@ -234,6 +234,42 @@ $hide = fn(bool $hidden) => $hidden ? ' d-none' : '';
          </select>
        </div>
      </div>
@@ -34,10 +34,18 @@ index a6f61db..9918953 100644
 +      </div>
 +      <div class="col-md-3 form-text mt-0">Body mount only</div>
 +    </div>
++    <div class="row g-2 align-items-center mb-3">
++      <label class="col-md-3 col-form-label" for="cfg-camera_hfov">Camera FOV (°)</label>
++      <div class="col-6 col-md-3">
++        <input class="form-control" id="cfg-camera_hfov" type="number" step="1" min="20" max="160"
++               value="<?= htmlspecialchars((string)($cfg['camera_hfov'] ?? 70)) ?>">
++      </div>
++      <div class="col-md-6 form-text mt-0">Body mount: camera's horizontal view angle. Torso turns too far → lower it; stops short → raise it.</div>
++    </div>
      <div class="table-responsive">
        <table class="table table-sm align-middle mb-2">
          <thead>
-@@ -241,6 +269,7 @@ $hide = fn(bool $hidden) => $hidden ? ' d-none' : '';
+@@ -241,6 +277,7 @@ $hide = fn(bool $hidden) => $hidden ? ' d-none' : '';
              <th scope="col"></th>
              <th scope="col">Pan</th>
              <th scope="col">Tilt</th>
@@ -45,7 +53,7 @@ index a6f61db..9918953 100644
            </tr>
          </thead>
          <tbody>
-@@ -255,7 +284,7 @@ $hide = fn(bool $hidden) => $hidden ? ' d-none' : '';
+@@ -255,7 +292,7 @@ $hide = fn(bool $hidden) => $hidden ? ' d-none' : '';
          ?>
          <tr>
            <th scope="row" class="fw-normal text-body-secondary"><?= $label ?></th>
@@ -54,7 +62,7 @@ index a6f61db..9918953 100644
            <td>
              <input class="form-control form-control-sm" id="cfg-<?= sprintf($key_pat, $s) ?>"
                     type="<?= $type ?>" step="<?= $step ?>" aria-label="<?= ucfirst($s) . ' ' . $label ?>"
-@@ -266,7 +295,7 @@ $hide = fn(bool $hidden) => $hidden ? ' d-none' : '';
+@@ -266,7 +303,7 @@ $hide = fn(bool $hidden) => $hidden ? ' d-none' : '';
          <?php endforeach; ?>
          <tr>
            <th scope="row" class="fw-normal text-body-secondary">Invert Direction</th>
@@ -63,7 +71,7 @@ index a6f61db..9918953 100644
            <td>
              <div class="form-check form-switch m-0">
                <input class="form-check-input" type="checkbox" role="switch" id="cfg-servo_<?= $s ?>_invert"
-@@ -278,7 +307,7 @@ $hide = fn(bool $hidden) => $hidden ? ' d-none' : '';
+@@ -278,7 +315,7 @@ $hide = fn(bool $hidden) => $hidden ? ' d-none' : '';
          </tr>
          <tr>
            <th scope="row" class="fw-normal text-body-secondary">Face Smoothing</th>
@@ -72,7 +80,7 @@ index a6f61db..9918953 100644
              <input class="form-control form-control-sm" id="cfg-face_smoothing" type="number" step="0.05" min="0.05" max="1"
                     aria-describedby="help-smoothing"
                     value="<?= htmlspecialchars((string)($cfg['face_smoothing'] ?? 0.25)) ?>">
-@@ -287,11 +316,20 @@ $hide = fn(bool $hidden) => $hidden ? ' d-none' : '';
+@@ -287,11 +324,20 @@ $hide = fn(bool $hidden) => $hidden ? ' d-none' : '';
          </tr>
          <tr>
            <th scope="row" class="fw-normal text-body-secondary">Deadzone (px)</th>
@@ -94,7 +102,7 @@ index a6f61db..9918953 100644
          </tbody>
        </table>
      </div>
-@@ -370,6 +408,33 @@ $hide = fn(bool $hidden) => $hidden ? ' d-none' : '';
+@@ -370,6 +416,33 @@ $hide = fn(bool $hidden) => $hidden ? ' d-none' : '';
        </div>
      </div>
      <?php endforeach; ?>
@@ -128,14 +136,14 @@ index a6f61db..9918953 100644
      <button type="button" class="btn btn-primary mt-2" onclick="saveConfig()">Save &amp; Apply</button>
    </div>
  </div>
-@@ -429,11 +494,12 @@ function saveConfig() {
+@@ -429,11 +502,12 @@ function saveConfig() {
    const fields = [
      'trigger_mode','motion_sensor_pin','motion_timeout_sec','follow_release_timeout',
      'hardware_type','pca9685_address','pca9685_i2c_bus','pca9685_frequency',
 -    'channel_pan','channel_tilt',
 -    'tracking_mode',
 +    'channel_pan','channel_tilt','channel_torso','torso_follow',
-+    'tracking_mode','camera_mount','head_aim_pan','head_aim_tilt',
++    'tracking_mode','camera_mount','head_aim_pan','head_aim_tilt','camera_hfov',
      'servo_pan_min','servo_pan_max','servo_pan_center','servo_pan_speed','servo_pan_invert',
      'servo_tilt_min','servo_tilt_max','servo_tilt_center','servo_tilt_speed','servo_tilt_invert',
 -    'face_smoothing','deadzone_px',
@@ -145,10 +153,18 @@ index a6f61db..9918953 100644
    const payload = {};
    fields.forEach(f => {
 diff --git a/daemon.py b/daemon.py
-index a0d6d86..684ac51 100644
+index a0d6d86..37f084c 100644
 --- a/daemon.py
 +++ b/daemon.py
-@@ -50,7 +50,7 @@ from flask import Flask, Response, jsonify, request
+@@ -24,6 +24,7 @@ Servo control strategy
+ """
+ 
+ import http.client
++import collections
+ import json
+ import os
+ import sys
+@@ -50,7 +51,7 @@ from flask import Flask, Response, jsonify, request
  from core.camera import Camera
  from core.servo_controller import ServoController, ServoBackend, create_backend
  from core.tracker import Tracker
@@ -157,7 +173,7 @@ index a0d6d86..684ac51 100644
  
  # ── Logging ───────────────────────────────────────────────────────────────────
  # Mirror stdout/stderr into FPP's log directory so this always-on service's
-@@ -133,6 +133,32 @@ DEFAULTS = {
+@@ -133,6 +134,33 @@ DEFAULTS = {
      'deadzone_px':            25,
      'tracking_mode':          'face',   # face | body | face_or_body
      'follow_release_timeout': 1.5,
@@ -181,6 +197,7 @@ index a0d6d86..684ac51 100644
 +    # when the subject is at the left/right or top/bottom edge of the frame.
 +    'head_aim_pan':           40,
 +    'head_aim_tilt':          25,
++    'camera_hfov':            70,
 +    # When the subject has been gone for follow_release_timeout (or tracking is
 +    # stopped while no sequence is playing), pan/tilt/torso glide back to FPP's
 +    # rest position (90 = the midpoint of each port's calibrated range, where
@@ -190,7 +207,7 @@ index a0d6d86..684ac51 100644
  }
  
  def _migrate_legacy_cfg():
-@@ -445,8 +471,19 @@ def _check_fpp_servo_outputs():
+@@ -445,8 +473,19 @@ def _check_fpp_servo_outputs():
  
  # ── Tracking config builder ───────────────────────────────────────────────────
  
@@ -211,13 +228,14 @@ index a0d6d86..684ac51 100644
          'camera':  {'index': cfg['camera_index'],
                      'width': cfg['camera_width'],
                      'height': cfg['camera_height'], 'fps': 30},
-@@ -471,8 +508,76 @@ def _build_tracking_config(cfg: dict) -> dict:
+@@ -471,8 +510,133 @@ def _build_tracking_config(cfg: dict) -> dict:
              'deadzone_px':    cfg['deadzone_px'],
              'face_smoothing': cfg.get('face_smoothing', 0.25),
              'tracking_mode':  cfg.get('tracking_mode', 'face'),
 +            'camera_mount':   cfg.get('camera_mount', 'head'),
 +            'head_aim_pan':   float(cfg.get('head_aim_pan', 40)),
 +            'head_aim_tilt':  float(cfg.get('head_aim_tilt', 25)),
++            'camera_hfov':    float(cfg.get('camera_hfov', 70)),
          },
      }
 +    torso_ch = _torso_channel(cfg)
@@ -248,33 +266,89 @@ index a0d6d86..684ac51 100644
 +        middle of the frame and the head eases back to center.
 +    """
 +
++    # Mediapipe only produces ~5 detections/s on a Pi 4 and the picture is
++    # already ~0.2 s old when it does.  Steering the torso at a rate taken from
++    # that stale error keeps it turning after the person is centered, so it
++    # overshoots and hunts left-right.  Instead, each new detection sets a
++    # torso *position*: where the torso was when the frame was captured, plus
++    # the person's angular offset in that frame.  Repeated frames then agree on
++    # the same target and the torso settles instead of oscillating.
++    _CAPTURE_LATENCY = 0.2   # s from frame capture to detection result
++    _TORSO_GAIN      = 0.8   # <1: approach slightly under to avoid overshoot
++
++    def __init__(self, *args, **kwargs):
++        super().__init__(*args, **kwargs)
++        self._torso_target = None
++        self._torso_hist   = collections.deque(maxlen=60)   # (time, angle), ~2 s
++
 +    @staticmethod
 +    def _toward(cur: float, target: float, speed: float, lo: float, hi: float) -> float:
 +        step = max(-speed * _SERVO_DT, min(speed * _SERVO_DT, target - cur))
 +        return max(lo, min(hi, cur + step))
 +
++    def _torso_angle_at(self, t: float):
++        best = None
++        for ts, ang in self._torso_hist:
++            if ts <= t:
++                best = ang
++            else:
++                break
++        if best is None:
++            best = self._torso_hist[0][1] if self._torso_hist else None
++        return best
++
++    def _raw_subject_x(self, result):
++        mode = self._cfg.get('live_tracking', {}).get('tracking_mode', 'face')
++        if mode in ('face', 'face_or_body') and getattr(result, 'face_detected', False):
++            return result.face_center_x
++        if mode in ('body', 'face_or_body') and getattr(result, 'body_detected', False):
++            return result.body_center_x
++        return None
++
++    def update(self, result):
++        if not self._has_subject:
++            self._torso_target = None
++            self._torso_hist.clear()
++        super().update(result)
++        torso_cfg = self._cfg.get('servos', {}).get('torso')
++        if not (self.active and torso_cfg):
++            return
++        fx = self._raw_subject_x(result)
++        if fx is None:
++            return
++        lt_cfg   = self._cfg.get('live_tracking', {})
++        deadzone = lt_cfg.get('deadzone_px', 25) / self._cfg.get('camera', {}).get('width', 640)
++        err      = fx - 0.5
++        ref      = self._torso_angle_at(time.time() - self._CAPTURE_LATENCY)
++        if ref is None:
++            ref = self._servos.get_angle('torso')
++        if abs(err) <= deadzone:
++            if self._torso_target is None:
++                self._torso_target = ref
++            return
++        offset = err * float(lt_cfg.get('camera_hfov', 70)) * self._TORSO_GAIN
++        if torso_cfg.get('invert', False):
++            offset = -offset
++        self._torso_target = max(torso_cfg.get('min_angle', 0),
++                                 min(torso_cfg.get('max_angle', 180), ref + offset))
++
 +    def _step(self, sx: float, sy: float):
 +        lt_cfg     = self._cfg.get('live_tracking', {})
 +        servo_cfgs = self._cfg.get('servos', {})
-+        cam_w      = self._cfg.get('camera', {}).get('width', 640)
-+        deadzone   = lt_cfg.get('deadzone_px', 25) / cam_w
 +        err_x, err_y = sx - 0.5, sy - 0.5
 +        # LiveTrackingMode.update() has already flipped sx/sy for the pan/tilt
-+        # invert settings.  Those belong to the head only, so undo the pan
-+        # flip for the torso: it steers on the subject's real frame position.
++        # invert settings.  Those belong to the head only.
 +        raw_err_x = -err_x if servo_cfgs.get('pan', {}).get('invert', False) else err_x
 +        self.last_frame_x = 0.5 + raw_err_x
 +
 +        torso_cfg = servo_cfgs.get('torso')
-+        if torso_cfg and abs(raw_err_x) > deadzone:
-+            speed = float(torso_cfg.get('speed_limit', 45))
-+            vel   = speed * 2.0 * raw_err_x
-+            if torso_cfg.get('invert', False):
-+                vel = -vel
++        if torso_cfg:
 +            cur = self._servos.get_angle('torso')
-+            self._servos.set_servo('torso', self._toward(
-+                cur, cur + vel * _SERVO_DT, speed,
-+                torso_cfg.get('min_angle', 0), torso_cfg.get('max_angle', 180)))
++            self._torso_hist.append((time.time(), cur))
++            if self._torso_target is not None:
++                self._servos.set_servo('torso', self._toward(
++                    cur, self._torso_target, float(torso_cfg.get('speed_limit', 45)),
++                    torso_cfg.get('min_angle', 0), torso_cfg.get('max_angle', 180)))
 +
 +        for name, err, aim_key in (('pan', err_x, 'head_aim_pan'),
 +                                   ('tilt', err_y, 'head_aim_tilt')):
@@ -288,7 +362,7 @@ index a0d6d86..684ac51 100644
  
  
  # ── Daemon state ──────────────────────────────────────────────────────────────
-@@ -515,6 +620,11 @@ class LiveFollowDaemon:
+@@ -515,6 +679,11 @@ class LiveFollowDaemon:
          self._start_components()
          self._start_camera_thread()
          self._apply_trigger_mode()
@@ -300,7 +374,7 @@ index a0d6d86..684ac51 100644
  
      # ── Component management ─────────────────────────────────────────────────
  
-@@ -546,7 +656,9 @@ class LiveFollowDaemon:
+@@ -546,7 +715,9 @@ class LiveFollowDaemon:
                                 width=cam_cfg['width'],
                                 height=cam_cfg['height'])
          self._tracker.start(cam_cfg['width'], cam_cfg['height'])
@@ -311,7 +385,7 @@ index a0d6d86..684ac51 100644
  
      def _stop_components(self):
          if self._tracker:
-@@ -636,10 +748,107 @@ class LiveFollowDaemon:
+@@ -636,10 +807,107 @@ class LiveFollowDaemon:
                  time.sleep(3)
          threading.Thread(target=_loop, daemon=True, name='fpp-status-poll').start()
  
@@ -419,7 +493,7 @@ index a0d6d86..684ac51 100644
          with self._lock:
              if not self._tracking:
                  self._mode.start()
-@@ -648,39 +857,42 @@ class LiveFollowDaemon:
+@@ -648,39 +916,42 @@ class LiveFollowDaemon:
          self._overlay_last_seen = 0.0
          print('[LiveFollow] Tracking started.')
  
@@ -483,7 +557,7 @@ index a0d6d86..684ac51 100644
  
      # ── Motion sensor ────────────────────────────────────────────────────────
  
-@@ -748,6 +960,13 @@ class LiveFollowDaemon:
+@@ -748,6 +1019,13 @@ class LiveFollowDaemon:
              'follow_active':    self._follow_active,
              'pan':              self._servos.get_angle('pan')  if self._servos else 90,
              'tilt':             self._servos.get_angle('tilt') if self._servos else 90,
@@ -497,7 +571,7 @@ index a0d6d86..684ac51 100644
              'head_yaw':         float(r.head_yaw)   if r else 0.0,
              'head_pitch':       float(r.head_pitch) if r else 0.0,
              'cam_running':      self._cam_running,
-@@ -766,7 +985,7 @@ class LiveFollowDaemon:
+@@ -766,7 +1044,7 @@ class LiveFollowDaemon:
  
      def reload_config(self):
          self.cfg = _load_cfg()
