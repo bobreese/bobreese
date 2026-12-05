@@ -153,7 +153,7 @@ index a6f61db..d7ebd13 100644
    const payload = {};
    fields.forEach(f => {
 diff --git a/daemon.py b/daemon.py
-index a0d6d86..37f084c 100644
+index a0d6d86..253b3cf 100644
 --- a/daemon.py
 +++ b/daemon.py
 @@ -24,6 +24,7 @@ Servo control strategy
@@ -228,7 +228,7 @@ index a0d6d86..37f084c 100644
          'camera':  {'index': cfg['camera_index'],
                      'width': cfg['camera_width'],
                      'height': cfg['camera_height'], 'fps': 30},
-@@ -471,8 +510,133 @@ def _build_tracking_config(cfg: dict) -> dict:
+@@ -471,8 +510,135 @@ def _build_tracking_config(cfg: dict) -> dict:
              'deadzone_px':    cfg['deadzone_px'],
              'face_smoothing': cfg.get('face_smoothing', 0.25),
              'tracking_mode':  cfg.get('tracking_mode', 'face'),
@@ -273,7 +273,8 @@ index a0d6d86..37f084c 100644
 +    # torso *position*: where the torso was when the frame was captured, plus
 +    # the person's angular offset in that frame.  Repeated frames then agree on
 +    # the same target and the torso settles instead of oscillating.
-+    _CAPTURE_LATENCY = 0.2   # s from frame capture to detection result
++    _CAPTURE_LATENCY = 0.2   # s from frame capture to detection result (fallback)
++    _SENSOR_LATENCY  = 0.05  # s from exposure to the frame being read
 +    _TORSO_GAIN      = 0.8   # <1: approach slightly under to avoid overshoot
 +
 +    def __init__(self, *args, **kwargs):
@@ -319,7 +320,8 @@ index a0d6d86..37f084c 100644
 +        lt_cfg   = self._cfg.get('live_tracking', {})
 +        deadzone = lt_cfg.get('deadzone_px', 25) / self._cfg.get('camera', {}).get('width', 640)
 +        err      = fx - 0.5
-+        ref      = self._torso_angle_at(time.time() - self._CAPTURE_LATENCY)
++        frame_ts = getattr(self, 'frame_ts', None) or (time.time() - self._CAPTURE_LATENCY)
++        ref      = self._torso_angle_at(frame_ts - self._SENSOR_LATENCY)
 +        if ref is None:
 +            ref = self._servos.get_angle('torso')
 +        if abs(err) <= deadzone:
@@ -362,7 +364,7 @@ index a0d6d86..37f084c 100644
  
  
  # ── Daemon state ──────────────────────────────────────────────────────────────
-@@ -515,6 +679,11 @@ class LiveFollowDaemon:
+@@ -515,6 +681,11 @@ class LiveFollowDaemon:
          self._start_components()
          self._start_camera_thread()
          self._apply_trigger_mode()
@@ -374,7 +376,7 @@ index a0d6d86..37f084c 100644
  
      # ── Component management ─────────────────────────────────────────────────
  
-@@ -546,7 +715,9 @@ class LiveFollowDaemon:
+@@ -546,7 +717,9 @@ class LiveFollowDaemon:
                                 width=cam_cfg['width'],
                                 height=cam_cfg['height'])
          self._tracker.start(cam_cfg['width'], cam_cfg['height'])
@@ -385,7 +387,61 @@ index a0d6d86..37f084c 100644
  
      def _stop_components(self):
          if self._tracker:
-@@ -636,10 +807,107 @@ class LiveFollowDaemon:
+@@ -562,14 +735,48 @@ class LiveFollowDaemon:
+         if not self._camera.start():
+             print('[LiveFollow] Camera failed to open.')
+             return
++        try:
++            self._camera._cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
++        except Exception:
++            pass
+         self._cam_running = True
+-        threading.Thread(target=self._cam_loop, daemon=True).start()
+-
+-    def _cam_loop(self):
+-        while self._cam_running:
+-            ok, frame = self._camera.read()
++        self._grab_cond   = threading.Condition()
++        self._grab_frame  = None
++        self._grab_ts     = 0.0
++        self._cam_gen     = getattr(self, '_cam_gen', 0) + 1
++        threading.Thread(target=self._grab_loop, args=(self._cam_gen,), daemon=True).start()
++        threading.Thread(target=self._cam_loop, args=(self._cam_gen,), daemon=True).start()
++
++    def _grab_loop(self, gen):
++        # Read the camera as fast as it delivers and keep only the newest frame.
++        # Detection runs far slower than the camera's 30 fps; reading one frame
++        # per detection instead takes the oldest frame in the driver's queue,
++        # which on a Pi 4 left the picture ~1.5-2 s behind real life.
++        cam, cond = self._camera, self._grab_cond
++        while self._cam_running and self._cam_gen == gen:
++            ok, frame = cam.read()
+             if not ok or frame is None:
++                time.sleep(0.01)
++                continue
++            with cond:
++                self._grab_frame = frame
++                self._grab_ts    = time.time()
++                cond.notify()
++
++    def _cam_loop(self, gen):
++        cond = self._grab_cond
++        while self._cam_running and self._cam_gen == gen:
++            with cond:
++                while self._grab_frame is None and self._cam_running and self._cam_gen == gen:
++                    cond.wait(0.5)
++                if self._cam_gen != gen:
++                    break
++                frame, frame_ts = self._grab_frame, self._grab_ts
++                self._grab_frame = None
++            if frame is None:
+                 continue
++            if self._mode is not None:
++                self._mode.frame_ts = frame_ts
+             result = self._tracker.process(frame)
+             body_in_frame = self._is_body_in_frame(result)
+             with self._lock:
+@@ -636,10 +843,107 @@ class LiveFollowDaemon:
                  time.sleep(3)
          threading.Thread(target=_loop, daemon=True, name='fpp-status-poll').start()
  
@@ -493,7 +549,7 @@ index a0d6d86..37f084c 100644
          with self._lock:
              if not self._tracking:
                  self._mode.start()
-@@ -648,39 +916,42 @@ class LiveFollowDaemon:
+@@ -648,39 +952,42 @@ class LiveFollowDaemon:
          self._overlay_last_seen = 0.0
          print('[LiveFollow] Tracking started.')
  
@@ -557,7 +613,7 @@ index a0d6d86..37f084c 100644
  
      # ── Motion sensor ────────────────────────────────────────────────────────
  
-@@ -748,6 +1019,13 @@ class LiveFollowDaemon:
+@@ -748,6 +1055,13 @@ class LiveFollowDaemon:
              'follow_active':    self._follow_active,
              'pan':              self._servos.get_angle('pan')  if self._servos else 90,
              'tilt':             self._servos.get_angle('tilt') if self._servos else 90,
@@ -571,7 +627,7 @@ index a0d6d86..37f084c 100644
              'head_yaw':         float(r.head_yaw)   if r else 0.0,
              'head_pitch':       float(r.head_pitch) if r else 0.0,
              'cam_running':      self._cam_running,
-@@ -766,7 +1044,7 @@ class LiveFollowDaemon:
+@@ -766,7 +1080,7 @@ class LiveFollowDaemon:
  
      def reload_config(self):
          self.cfg = _load_cfg()
