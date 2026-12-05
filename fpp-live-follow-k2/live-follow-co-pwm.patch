@@ -1,5 +1,5 @@
 diff --git a/content.php b/content.php
-index 8430599..2ce31b9 100644
+index 8430599..e6d366a 100644
 --- a/content.php
 +++ b/content.php
 @@ -12,19 +12,24 @@ $cam_running  = $status['cam_running']  ?? true;   // default true; false = came
@@ -114,7 +114,7 @@ index 8430599..2ce31b9 100644
          <input class="af-input" id="cfg-face_smoothing" type="number" step="0.05" min="0.05" max="1"
                 value="<?= $cfg['face_smoothing'] ?? 0.25 ?>">
          <span style="color:#888; font-size:11px; margin-left:8px;">0.05 = smoothest, 1.0 = raw</span>
-@@ -262,7 +297,7 @@ foreach ($co['channelOutputs'] ?? [] as $out_idx => $out) {
+@@ -262,11 +297,19 @@ foreach ($co['channelOutputs'] ?? [] as $out_idx => $out) {
      </tr>
      <tr>
        <td style="color:#888; padding:4px 12px 4px 0;">Deadzone (px)</td>
@@ -123,7 +123,19 @@ index 8430599..2ce31b9 100644
          <input class="af-input" id="cfg-deadzone_px" type="number"
                 value="<?= $cfg['deadzone_px'] ?? 25 ?>">
        </td>
-@@ -329,7 +364,7 @@ foreach ($co['channelOutputs'] ?? [] as $out_idx => $out) {
+     </tr>
++    <tr>
++      <td style="color:#888; padding:4px 12px 4px 0;">Return Speed (°/sec)</td>
++      <td colspan="3" style="padding:4px 12px;">
++        <input class="af-input" id="cfg-return_speed" type="number" step="1" min="1"
++               value="<?= htmlspecialchars((string)($cfg['return_speed'] ?? 20)) ?>">
++        <span style="color:#888; font-size:11px; margin-left:8px;">Glide back to center after the person leaves (lower = slower)</span>
++      </td>
++    </tr>
+   </table>
+   <div style="margin-top:12px;">
+     <button class="af-btn btn-save" onclick="saveConfig()">Save &amp; Apply</button>
+@@ -329,7 +372,7 @@ foreach ($co['channelOutputs'] ?? [] as $out_idx => $out) {
      </select>
      <?php else: ?>
      <input class="af-input" id="cfg-channel_pan" type="number" value="<?= (int)($cfg['channel_pan'] ?? 0) ?>">
@@ -132,7 +144,7 @@ index 8430599..2ce31b9 100644
      <?php endif; ?>
    </div>
    <div class="af-row">
-@@ -346,6 +381,31 @@ foreach ($co['channelOutputs'] ?? [] as $out_idx => $out) {
+@@ -346,6 +389,31 @@ foreach ($co['channelOutputs'] ?? [] as $out_idx => $out) {
      <input class="af-input" id="cfg-channel_tilt" type="number" value="<?= (int)($cfg['channel_tilt'] ?? 1) ?>">
      <?php endif; ?>
    </div>
@@ -164,7 +176,7 @@ index 8430599..2ce31b9 100644
    <div style="margin-top:8px;">
      <button class="af-btn btn-save" onclick="saveConfig()">Save &amp; Apply</button>
    </div>
-@@ -380,10 +440,12 @@ function saveConfig() {
+@@ -380,11 +448,13 @@ function saveConfig() {
    const fields = [
      'trigger_mode','motion_sensor_pin','motion_timeout_sec','follow_release_timeout',
      'hardware_type','pca9685_address','pca9685_i2c_bus','pca9685_frequency',
@@ -174,12 +186,14 @@ index 8430599..2ce31b9 100644
      'tracking_mode',
      'servo_pan_min','servo_pan_max','servo_pan_center','servo_pan_speed','servo_pan_invert',
      'servo_tilt_min','servo_tilt_max','servo_tilt_center','servo_tilt_speed','servo_tilt_invert',
+-    'face_smoothing','deadzone_px',
 +    'servo_torso_min','servo_torso_max','servo_torso_center','servo_torso_speed','servo_torso_invert',
-     'face_smoothing','deadzone_px',
++    'face_smoothing','deadzone_px','return_speed',
    ];
    const payload = {};
+   fields.forEach(f => {
 diff --git a/daemon.py b/daemon.py
-index 468ba50..bc230e9 100644
+index 468ba50..97c4d90 100644
 --- a/daemon.py
 +++ b/daemon.py
 @@ -50,7 +50,7 @@ from flask import Flask, Response, jsonify, request
@@ -191,7 +205,7 @@ index 468ba50..bc230e9 100644
  
  # ── Logging ───────────────────────────────────────────────────────────────────
  # Mirror stdout/stderr into FPP's log directory so this always-on service's
-@@ -130,6 +130,26 @@ DEFAULTS = {
+@@ -130,6 +130,32 @@ DEFAULTS = {
      'deadzone_px':            25,
      'tracking_mode':          'face',   # face | body | face_or_body
      'follow_release_timeout': 1.5,
@@ -215,10 +229,16 @@ index 468ba50..bc230e9 100644
 +    # when the subject is at the left/right or top/bottom edge of the frame.
 +    'head_aim_pan':           40,
 +    'head_aim_tilt':          25,
++    # When the subject has been gone for follow_release_timeout (or tracking is
++    # stopped while no sequence is playing), pan/tilt/torso glide back to FPP's
++    # rest position (90 = the midpoint of each port's calibrated range, where
++    # FPP's "Center" zero behaviour parks the servo) at this many degrees/sec,
++    # and only then are the overlays released.  Avoids snapping back.
++    'return_speed':           20,
  }
  
  def _load_cfg() -> dict:
-@@ -170,29 +190,77 @@ def _save_cfg(cfg: dict):
+@@ -170,29 +196,77 @@ def _save_cfg(cfg: dict):
      CFG_PATH.write_text(json.dumps(cfg, indent=2))
  
  _CO_OTHER_API = 'http://localhost/api/channel/output/co-other'
@@ -309,7 +329,7 @@ index 468ba50..bc230e9 100644
                  dt       = p.get('dataType', 0)
                  is_16bit = dt in (2, 3, 5)
                  result.append({
-@@ -203,7 +271,8 @@ def _read_pca9685_port_configs() -> list:
+@@ -203,7 +277,8 @@ def _read_pca9685_port_configs() -> list:
                      'max_us':     float(p.get('max',    2000)),
                  })
                  sc += 2 if is_16bit else 1
@@ -319,7 +339,7 @@ index 468ba50..bc230e9 100644
      except Exception as exc:
          print(f'[LiveFollow] Could not read PCA9685 port configs: {exc}')
      return []
-@@ -252,6 +321,22 @@ class FppOverlayServoBackend(ServoBackend):
+@@ -252,6 +327,22 @@ class FppOverlayServoBackend(ServoBackend):
      # ── Angle → FPP scaled value ──────────────────────────────────────────────
  
      def _angle_to_fpp_val(self, angle: float, port: dict) -> int:
@@ -342,7 +362,7 @@ index 468ba50..bc230e9 100644
          pulse_us  = 1000.0 + (float(angle) / 180.0) * 1000.0
          min_us    = port['min_us']
          center_us = port['center_us']
-@@ -318,16 +403,14 @@ def _set_fpp_pca9685_output(enabled: bool):
+@@ -318,16 +409,14 @@ def _set_fpp_pca9685_output(enabled: bool):
      In fpp_overlay mode fppd's PCA9685 output must remain enabled.
      """
      try:
@@ -363,7 +383,7 @@ index 468ba50..bc230e9 100644
                                        headers={'Content-Type': 'application/json'})
          urllib.request.urlopen(req, timeout=3)
          print(f'[LiveFollow] FPP PCA9685 output {"enabled" if enabled else "disabled"}.')
-@@ -352,20 +435,29 @@ def _ensure_fpp_pca9685_enabled():
+@@ -352,20 +441,29 @@ def _ensure_fpp_pca9685_enabled():
      except Exception:
          pass
      try:
@@ -400,7 +420,7 @@ index 468ba50..bc230e9 100644
          'camera':  {'index': cfg['camera_index'],
                      'width': cfg['camera_width'],
                      'height': cfg['camera_height'], 'fps': 30},
-@@ -390,8 +482,76 @@ def _build_tracking_config(cfg: dict) -> dict:
+@@ -390,8 +488,76 @@ def _build_tracking_config(cfg: dict) -> dict:
              'deadzone_px':    cfg['deadzone_px'],
              'face_smoothing': cfg.get('face_smoothing', 0.25),
              'tracking_mode':  cfg.get('tracking_mode', 'face'),
@@ -477,16 +497,19 @@ index 468ba50..bc230e9 100644
  
  
  # ── Daemon state ──────────────────────────────────────────────────────────────
-@@ -434,6 +594,8 @@ class LiveFollowDaemon:
+@@ -434,6 +600,11 @@ class LiveFollowDaemon:
          self._start_components()
          self._start_camera_thread()
          self._apply_trigger_mode()
 +        threading.Thread(target=self._torso_loop, daemon=True,
 +                         name='torso-follow').start()
++        self._homing = False          # gliding home after an explicit stop
++        threading.Thread(target=self._home_loop, daemon=True,
++                         name='glide-home').start()
  
      # ── Component management ─────────────────────────────────────────────────
  
-@@ -465,7 +627,9 @@ class LiveFollowDaemon:
+@@ -465,7 +636,9 @@ class LiveFollowDaemon:
                                 width=cam_cfg['width'],
                                 height=cam_cfg['height'])
          self._tracker.start(cam_cfg['width'], cam_cfg['height'])
@@ -497,7 +520,7 @@ index 468ba50..bc230e9 100644
  
      def _stop_components(self):
          if self._tracker:
-@@ -555,6 +719,53 @@ class LiveFollowDaemon:
+@@ -555,10 +728,107 @@ class LiveFollowDaemon:
                  time.sleep(3)
          threading.Thread(target=_loop, daemon=True, name='fpp-status-poll').start()
  
@@ -548,12 +571,89 @@ index 468ba50..bc230e9 100644
 +            except Exception:
 +                pass
 +
++    # ── Glide home ───────────────────────────────────────────────────────────
++
++    _REST_ANGLE = 90.0   # FPP's zero-behaviour "Center" = midpoint = 90 here
++
++    def _home_loop(self):
++        """Ease pan/tilt/torso back to rest instead of snapping (30 Hz).
++
++        Runs when the subject has been gone for follow_release_timeout while
++        tracking, or after stop_tracking(glide=True).  Each servo moves toward
++        90 at return_speed deg/sec; once all are there the FPP overlays are
++        released, so FPP's own Center output matches where the servos already
++        are and nothing jumps.  If a subject reappears mid-glide, tracking
++        simply carries on from the current positions.
++        """
++        dt = 1.0 / 30
++        while True:
++            time.sleep(dt)
++            try:
++                servos, mode = self._servos, self._mode
++                if servos is None:
++                    continue
++                homing = self._homing
++                if not homing and self._tracking and self._overlay_active:
++                    timeout = float(self.cfg.get('follow_release_timeout', 1.5))
++                    if (not getattr(mode, '_has_subject', False)
++                            and time.time() - self._overlay_last_seen >= timeout):
++                        homing = True
++                if not homing:
++                    continue
++                speed = max(1.0, float(self.cfg.get('return_speed', 20)))
++                done = True
++                for name, cfg in servos._configs.items():
++                    target = max(float(cfg.get('min_angle', 0)),
++                                 min(float(cfg.get('max_angle', 180)), self._REST_ANGLE))
++                    cur  = servos.get_angle(name)
++                    diff = target - cur
++                    if abs(diff) > 0.5:
++                        servos.set_servo(name, cur + max(-speed * dt, min(speed * dt, diff)))
++                        done = False
++                    elif cur != target:
++                        servos.set_servo(name, target)
++                if done:
++                    if isinstance(servos._backend, FppOverlayServoBackend):
++                        servos._backend.delete_channels(self._overlay_channels())
++                    self._overlay_active = False
++                    self._homing = False
++            except Exception:
++                pass
++
      # ── Tracking control ─────────────────────────────────────────────────────
  
      def start_tracking(self):
-@@ -573,11 +784,9 @@ class LiveFollowDaemon:
-                 self._mode.stop()
+         self._user_stopped = False
++        self._homing = False
+         with self._lock:
+             if not self._tracking:
+                 self._mode.start()
+@@ -567,39 +837,42 @@ class LiveFollowDaemon:
+         self._overlay_last_seen = 0.0
+         print('[LiveFollow] Tracking started.')
+ 
+-    def stop_tracking(self):
++    def stop_tracking(self, glide: bool = True):
++        """Stop tracking.  With no sequence playing the servos glide home and
++        are released by _home_loop; when a sequence is playing (or glide is
++        False) the overlays are released at once so the sequence takes over."""
++        glide = glide and not self._sequence_playing and self._servos is not None
+         with self._lock:
+             if self._tracking:
+-                self._mode.stop()
++                if glide:
++                    # LiveTrackingMode.stop() minus its instant center_all()
++                    self._mode.active = False
++                    with self._mode._lock:
++                        self._mode._has_subject = False
++                else:
++                    self._mode.stop()
                  self._tracking = False
++        if glide:
++            self._homing = True
++            print('[LiveFollow] Tracking stopped; gliding home.')
++            return
++        self._homing = False
          self._overlay_active = False
 -        # Remove pan/tilt overlays so the sequence resumes control of those channels
 +        # Remove pan/tilt/torso overlays so the sequence resumes control of those channels
@@ -565,18 +665,34 @@ index 468ba50..bc230e9 100644
          print('[LiveFollow] Tracking stopped.')
  
      def _handle_overlay_release(self, body_in_frame: bool):
-@@ -597,9 +806,7 @@ class LiveFollowDaemon:
-             timeout = float(self.cfg.get('follow_release_timeout', 1.5))
-             if now - self._overlay_last_seen >= timeout:
-                 self._overlay_active = False
+-        """Delete pan/tilt overlays when no face/body has been seen for the release timeout.
++        """Note when a subject was last in frame.
+ 
+-        While a subject is in frame the servo loop writes overlays continuously.
+-        When the subject leaves the last overlay value would otherwise freeze the
+-        servos; this method cleans them up so the sequence resumes control.
++        _home_loop uses this: once no face/body has been seen for
++        follow_release_timeout it glides the servos home and then releases the
++        overlays, so the sequence resumes control without a jump.
+         """
+-        if not isinstance(self._servos._backend, FppOverlayServoBackend):
+-            return
+-        now = time.time()
+         if body_in_frame:
+             self._overlay_active    = True
+-            self._overlay_last_seen = now
+-        elif self._overlay_active:
+-            timeout = float(self.cfg.get('follow_release_timeout', 1.5))
+-            if now - self._overlay_last_seen >= timeout:
+-                self._overlay_active = False
 -                self._servos._backend.delete_channels(
 -                    [self.cfg['channel_pan'], self.cfg['channel_tilt']]
 -                )
-+                self._servos._backend.delete_channels(self._overlay_channels())
++            self._overlay_last_seen = time.time()
  
      # ── Motion sensor ────────────────────────────────────────────────────────
  
-@@ -667,6 +874,11 @@ class LiveFollowDaemon:
+@@ -667,6 +940,13 @@ class LiveFollowDaemon:
              'follow_active':    self._follow_active,
              'pan':              self._servos.get_angle('pan')  if self._servos else 90,
              'tilt':             self._servos.get_angle('tilt') if self._servos else 90,
@@ -585,6 +701,17 @@ index 468ba50..bc230e9 100644
 +            # body-mount mode: subject's smoothed position across the frame,
 +            # 0 = left edge, 0.5 = centre, 1 = right edge (None until tracked)
 +            'subject_x':        getattr(self._mode, 'last_frame_x', None),
++            'gliding_home':     bool(self._homing or (self._tracking and self._overlay_active
++                                     and not getattr(self._mode, '_has_subject', True))),
              'head_yaw':         float(r.head_yaw)   if r else 0.0,
              'head_pitch':       float(r.head_pitch) if r else 0.0,
              'cam_running':      self._cam_running,
+@@ -685,7 +965,7 @@ class LiveFollowDaemon:
+ 
+     def reload_config(self):
+         self.cfg = _load_cfg()
+-        self.stop_tracking()
++        self.stop_tracking(glide=False)
+         self._fpp_poll_running = False
+         self._poll_generation += 1   # invalidates any running poll thread immediately
+         self._cam_running = False
